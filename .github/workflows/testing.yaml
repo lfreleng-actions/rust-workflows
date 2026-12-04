@@ -578,7 +578,9 @@ jobs:
   # change and the narrowing inputs, and exposes the verdict; the grype
   # job waits for it, keeps running when it fails, and reads it only
   # from a job that succeeded. No lane may keep the SBOM job's old
-  # sidecar, and each passes the bypass repository through.
+  # sidecar, and each passes the bypass repository through. Every job
+  # that runs setup_script also switches APT to HTTPS first, checked
+  # by tests/test-setup-script-apt.sh against the lanes and mutants.
   dependency-change-wiring:
     name: 'Dependency Change Wiring'
     runs-on: ubuntu-latest
@@ -614,6 +616,13 @@ jobs:
             .github/workflows/build-test.yaml \
             .github/workflows/build-test-release.yaml \
             .github/workflows/merge.yaml
+
+      - name: 'The lanes enforce HTTPS for APT before setup_script'
+        shell: bash
+        run: |
+          # The lanes enforce HTTPS for APT before setup_script
+          set -euo pipefail
+          bash tests/test-setup-script-apt.sh
 
       - name: 'The lanes wire dependency-change detection to Grype'
         shell: bash

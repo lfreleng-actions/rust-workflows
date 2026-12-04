@@ -117,7 +117,9 @@ on:
       setup_script:
         description: >-
           Committed script, relative to path_prefix, run with bash
-          before cargo in the jobs that compile (native libraries)
+          before cargo in the jobs that compile (native libraries).
+          On a GitHub-hosted Linux runner, APT sources are HTTPS and
+          the package indexes fresh by the time it runs
         required: false
         type: string
         default: ''
@@ -938,6 +940,18 @@ jobs:
           name: ${{ needs.rust-metadata.outputs.lockfile_artefact }}
           path: ${{ needs.rust-metadata.outputs.lockfile_dir }}
 
+      # GitHub's Ubuntu runners point APT at plain HTTP. Switch it to
+      # HTTPS before the consumer's script installs packages. A
+      # self-hosted runner keeps its operator's sources: a site mirror
+      # or caching proxy may serve HTTP alone.
+      - name: 'Enforce HTTPS for APT'
+        # yamllint disable-line rule:line-length
+        if: inputs.setup_script != '' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/apt-https-enforce-action@107838afeb79d37aeddb2b7f227f80f51df25180  # v0.0.1
+        with:
+          http_fallback_override: ${{ vars.APT_HTTP_FALLBACK }}
+
       # The first platform packages the crates; attach-artefacts checks
       # them against the digests crate-verify records.
       - name: 'Build'
@@ -1376,6 +1390,16 @@ jobs:
           name: ${{ needs.rust-metadata.outputs.lockfile_artefact }}
           path: ${{ needs.rust-metadata.outputs.lockfile_dir }}
 
+      # Switch APT to HTTPS before the consumer's script, as in the
+      # build job.
+      - name: 'Enforce HTTPS for APT'
+        # yamllint disable-line rule:line-length
+        if: inputs.setup_script != '' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/apt-https-enforce-action@107838afeb79d37aeddb2b7f227f80f51df25180  # v0.0.1
+        with:
+          http_fallback_override: ${{ vars.APT_HTTP_FALLBACK }}
+
       - name: 'Run tests'
         # yamllint disable-line rule:line-length
         uses: lfreleng-actions/rust-test-action@2c362e6b64565a5621a6b1bbf6468e266a01e2a6  # v0.0.2
@@ -1537,6 +1561,16 @@ jobs:
             || true)
           cd "$RUNNER_TEMP"
           "${scrub[@]}" rustup "${args[@]}"
+
+      # Switch APT to HTTPS before the consumer's script, as in the
+      # build job.
+      - name: 'Enforce HTTPS for APT'
+        # yamllint disable-line rule:line-length
+        if: inputs.setup_script != '' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+        # yamllint disable-line rule:line-length
+        uses: lfreleng-actions/apt-https-enforce-action@107838afeb79d37aeddb2b7f227f80f51df25180  # v0.0.1
+        with:
+          http_fallback_override: ${{ vars.APT_HTTP_FALLBACK }}
 
       # The publisher takes no setup_script, yet this job compiles the
       # packaged crates. Run the script here with the checks and the
