@@ -90,7 +90,7 @@ feature or component selection.
 | `toolchain`                                           | `''`                             | ✅    | ✅   | ✅    | ✅      | Override the toolchain; empty uses the project's toolchain file                         |
 | `toolchain_components` / `toolchain_targets`          | `''` / `''`                      | ✅    | ✅   |       |         | rustup components and targets to install for the resolved toolchain                     |
 | `lockfile_required`                                   | `false`                          | ✅    | ✅   | ✅    |         | Fail when `Cargo.lock` is absent, and build with `--locked`                             |
-| `setup_script`                                        | `''`                             | ✅    | ✅   |       |         | Committed script run before cargo (system packages, native libraries)                   |
+| `setup_script`                                        | `''`                             | ✅    | ✅   |       |         | Committed script run before cargo (native libraries); lanes set APT to HTTPS first      |
 | `permit_fail`                                         | `false`                          |       | ✅   | ✅    | ✅      | Report failure without failing the step                                                 |
 | `summary`                                             | `true`                           | ✅    | ✅   | ✅    | ✅      | Write a job summary                                                                     |
 | `artefact_upload` / `artefact_name` / `artefact_path` | `true` / per action / per action | ✅    | ✅   | ✅    |         | Upload reports and outputs as a workflow artefact                                       |
@@ -619,7 +619,7 @@ match the Python family where the meaning matches.
 | `features`, `all_features`, `no_default_features`                                                                                                                 | build, tests          | `''`, `false`, `false`                                               |
 | `toolchain`                                                                                                                                                       | all Rust jobs         | `''` (project toolchain)                                             |
 | `lockfile_required`                                                                                                                                               | all Rust jobs         | `false` (D5)                                                         |
-| `setup_script`                                                                                                                                                    | build, tests          | `''`                                                                 |
+| `setup_script`                                                                                                                                                    | build, tests          | `''`; the lanes switch APT to HTTPS before it runs (Q12)             |
 | `target`, `profile`, `cargo_args`, `binaries`                                                                                                                     | build                 | `''`, `release`, `''`, `false`                                       |
 | `tests_enabled`, `test_matrix`                                                                                                                                    | tests                 | `true`, `msrv`                                                       |
 | `test_runner`, `test_args`, `doc_tests`                                                                                                                           | tests                 | `cargo`, `''`, `true`                                                |
@@ -716,6 +716,24 @@ blocked connection. `harden_runner_extra_endpoints` takes inline
 `host[:port]` entries that every job merges after the supplemental
 list, an emergency fix for one missing host while the lasting change
 to a supplemental list or the baseline goes through review.
+
+GitHub's Ubuntu runners point APT at plain HTTP, and the allow-list
+keeps port 80 open to the Ubuntu mirrors for jobs not yet on HTTPS.
+Package signatures do not stop an on-path attacker replaying a stale,
+signed index over HTTP. A caller of a reusable workflow cannot add a
+step to its jobs, so each job that runs `setup_script` (`build`,
+`tests`, `crate-verify`) runs `apt-https-enforce-action` right before
+the script, or the step that hands it to an action. The step runs
+when the caller sets `setup_script`, on a GitHub-hosted Linux runner:
+a self-hosted runner keeps its operator's sources, which a site mirror
+or caching proxy may serve over HTTP alone, and may lack `sudo` or APT.
+It passes `vars.APT_HTTP_FALLBACK` as `http_fallback_override`, the
+organisation's emergency switch back to HTTP. The script then reaches
+the mirrors on port 443, which the organisation list opens to
+`ports.ubuntu.com` from v0.19.0 and to `azure.archive.ubuntu.com` from
+v0.23.1. The step belongs to the workflow, not to `rust-build-action`
+or `rust-test-action`, so a caller of the actions alone decides for
+itself. `tests/test-setup-script-apt.sh` checks the wiring.
 
 ### Q13: SBOM and Grype
 

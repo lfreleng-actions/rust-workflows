@@ -304,6 +304,30 @@ summary (the nested `rust-metadata` in the verify and merge lanes,
 notice, so the stopgap stays visible. See
 [inline extra endpoints](https://github.com/lfreleng-actions/harden-runner-block-action#inline-extra-endpoints).
 
+### APT over HTTPS
+
+GitHub's Ubuntu runners point APT at plain HTTP. When the caller sets
+`setup_script`, each job that runs it (`build`, `tests` and, in the
+release and merge lanes, `crate-verify`) first runs
+[apt-https-enforce-action](https://github.com/lfreleng-actions/apt-https-enforce-action)
+on a GitHub-hosted Linux runner. The action rewrites the APT sources
+to HTTPS and refreshes the package indexes, so the script reaches the
+package mirrors on port 443. A self-hosted runner keeps its operator's
+sources, since a site mirror or caching proxy may serve HTTP alone,
+and a job with no `setup_script` skips the step.
+
+The organisation list opens port 443 to the arm64 mirror
+(`ports.ubuntu.com`) from v0.19.0 and to the amd64 runner's first
+mirror (`azure.archive.ubuntu.com`) from v0.23.1; the default
+`harden_runner_allowlist` is newer than both. A caller that passes its
+own baseline needs one that does the same.
+
+The `APT_HTTP_FALLBACK` Actions variable, set on the calling
+repository or its organisation, is the emergency switch: set to
+`true`, it lets the action fall back to HTTP when the HTTPS update
+fails, for example while a caller's allow-list still closes port 443
+to a mirror. Unset it once HTTPS works again.
+
 ## Publishing to crates.io
 
 Both release lanes publish inside the reusable workflow. crates.io
