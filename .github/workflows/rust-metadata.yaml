@@ -549,7 +549,7 @@ jobs:
               manifest="$RUNNER_TEMP/channel-rust-$base-$date.toml"
             fi
             if [ ! -s "$manifest" ]; then
-              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 \
+              curl -fsSL --proto '=https' --tlsv1.3 --retry 3 \
                 -o "$manifest" "$url" \
                 || fail "$name: Rust ships no ${date:+$date }$base release"
             fi
