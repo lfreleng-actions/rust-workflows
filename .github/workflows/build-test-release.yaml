@@ -743,7 +743,7 @@ jobs:
       - name: 'Verify the tag'
         id: 'tag-validate'
         # yamllint disable-line rule:line-length
-        uses: lfreleng-actions/tag-validate-action@002348a258210065febb917602577a9f7664401f  # v1.1.14
+        uses: lfreleng-actions/tag-validate-action@1a6e6001c79f2a014401984f3fad50251215b355  # v1.3.0
         with:
           # yamllint disable-line rule:line-length
           tag_location: ${{ inputs.dry_run && format('{0}/{1}', inputs.repository || github.repository, inputs.tag) || '' }}
