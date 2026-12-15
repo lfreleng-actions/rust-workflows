@@ -1,0 +1,9 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The Linux Foundation
+
+minimums:
+  # Supports the dependency_* detection inputs.
+  lfreleng-actions/repository-metadata-action: v0.5.4
+  # Supports validate-only mode, escaped log values, and install retries.
+  lfreleng-actions/grype-scan-action: v0.6.2

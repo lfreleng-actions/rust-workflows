@@ -45,7 +45,7 @@ State on 2026-10-17.
 | Test         | `rust-test-action`          | Released v0.0.1                                                                                                          |
 | Audit        | `rust-audit-action`         | Released v0.0.1                                                                                                          |
 | SBOM         | `sbom-action`               | Released v0.7.0: `cyclonedx` backend with a `cargo` dependency manager, feature selection, working directory and version |
-| Scan         | `grype-scan-action`         | Released v0.6.2: dependency policy, Cargo graph classification, remediation window, input validation mode                |
+| Scan         | `grype-scan-action`         | Dependency policy, Cargo graph classification, remediation window, input validation mode                                 |
 | CBOM         | `cbom-action`               | Released v0.0.1; no Rust coverage upstream (#10), so the lanes scan other languages alone                                |
 | Publish      | `rust-crate-publish-action` | Released v0.3.0: named registries, workspace sets, semver checks, `toolchain` and `version` inputs                       |
 | Test fixture | `test-rust-project`         | Crate `lfreleng-test-rust-project` 0.1.2 on crates.io, published through Trusted Publishing; variants                    |
@@ -356,7 +356,7 @@ repository-metadata -> grype
   default, `repository-metadata` decides whether the change touched a
   dependency file, through repository-metadata-action's
   [dependency change detection](https://github.com/lfreleng-actions/repository-metadata-action#dependency-change-detection)
-  (v0.4.0), and exposes the verdict as its `dependencies_changed`
+  and exposes the verdict as its `dependencies_changed`
   output. It compares a pull request with its base, a push with the
   commit before it, and a Gerrit change with its parent, across the
   whole repository, since a workspace root or shared Cargo
@@ -781,7 +781,7 @@ skips fork pull requests and the SBOM would go missing on each one.
 That guard buys nothing here: the `build` job has already compiled
 this same checkout with the same token, scoped to `contents: read`.
 
-Grype gating by provenance (grype-scan-action v0.4.0, #25 and #31)
+Grype gating by provenance (grype-scan-action #25 and #31)
 trusts a dependency graph from a measured generator and from no other.
 For `cargo-cyclonedx` output at CycloneDX 1.4 to 1.6 it counts a
 component as part of the project unless its `bom-ref` names a registry
@@ -790,12 +790,12 @@ unknown shape gates rather than passes.
 
 The lanes expose the severity threshold, fixed-advisory filtering,
 `permit-fail` and, on the verify lane, `gate-when`, the remediation
-window (v0.5.0, grype-scan-action #45 and #47) and `cache-db`. They
+window (grype-scan-action #45 and #47) and `cache-db`. They
 also expose the provenance controls as `grype_dependency_policy` and
 `grype_transitive_fail_on`, and `bypass-repository` as
 `grype_bypass_repository`. Each lane's `gerrit-validate` job checks
 the `grype_*` inputs by running the action in its validation mode
-(v0.6.2) with the scan step's own inputs: the action's rules, not a
+with the scan step's own inputs: the action's rules, not a
 shell copy of them, refuse a bad value before any job builds. The
 verify lane feeds `dependencies-changed` from the
 `repository-metadata` verdict (Q6), narrowed by
@@ -868,15 +868,17 @@ changes once upstream support exists.
     `grype_remediation_window_start` without a finding of known fix
     date, a contract check (`tests/test-grype-validate-inputs.sh`,
     also a prek hook) covers that each lane's `gerrit-validate` runs
-    the action in its validation mode at the scan's pin with the
-    inputs the scan passes, and proves itself against mutated copies
-    of the lanes; a rejection check runs the action in that mode with
+    the action in its validation mode with the inputs the scan passes,
+    and proves itself against mutated copies of the lanes; a rejection
+    check runs the action in that mode with
     a bad value and expects the refusal; another static check covers
-    the dependency-change wiring in all three lanes (the v0.4.0 pin, the
+    the dependency-change wiring in all three lanes (the
     detection inputs, the job output, the grype job's `needs` and
     guarded verdict, no SBOM sidecar, the bypass repository); and a
     fourth runs the verify lane's ecosystem input check against
-    accepted and refused values;
+    accepted and refused values. The `gha-pin-policy` hook checks
+    that calls share a pin and meet the minimums in
+    `.github/pin-policy.yaml`;
   - the verify lane's release-file check on the fixture's merge commit
     that adds `releases/workspace-0.1.0.yaml`, with the workspace
     variant selected and the other stages off, which reports release
