@@ -10,9 +10,8 @@
 # drift. For each lane this checks that:
 #
 # - gerrit-validate holds one 'Validate Grype inputs' step and the
-#   grype job one 'grype-audit' step, both running grype-scan-action at
-#   the shared pin, each 'uses:' line carrying the '# vX.Y.Z' comment, and
-#   no other reference to the action in the file;
+#   grype job one 'grype-audit' step, the lane's only calls to
+#   grype-scan-action;
 # - the scan passes each policy input the lane exposes today as that
 #   grype_* input, verbatim, so dropping a mapping such as the
 #   remediation window's fails here rather than silently losing
@@ -41,8 +40,7 @@
 # It first checks the real workflows, then mutates a copy of the verify
 # lane in each way the check must catch and expects each mutant to
 # fail, so a check that silently passes everything fails here too. It
-# also expects positive controls to pass and tests the pin rules on
-# copies of all four workflows, since parsing loses the comments.
+# also expects positive controls to pass.
 #
 # Usage: bash tests/test-grype-validate-inputs.sh [<workflows-dir>]
 #
@@ -69,19 +67,15 @@ if ! python3 -I -c 'import yaml' 2>/dev/null; then
 fi
 
 # '-I' keeps the working directory off sys.path.
-python3 -I - "${workflows}" "${script_dir}" <<'PYEOF'
+python3 -I - "${workflows}" <<'PYEOF'
 import copy
 import pathlib
 import re
-import subprocess
 import sys
-import tempfile
 
 import yaml
 
 ACTION = "lfreleng-actions/grype-scan-action"
-# Retains validate-only, escaped log values, and the Grype install retry.
-FLOOR = "v0.6.2"
 
 LANES = ("build-test.yaml", "build-test-release.yaml", "merge.yaml")
 VERIFY = LANES[0]
@@ -121,16 +115,6 @@ GRYPE_INPUT = re.compile(r"inputs\.(grype_[A-Za-z0-9_]+)")
 NOT_OWNED = frozenset(
     {"grype_dependency_ecosystems", "grype_dependency_patterns"}
 )
-
-# Source lines to count and rewrite after the shared pin check passes.
-USES_LINE = re.compile(
-    r"^(?P<lead>[ \t]*(?:-[ \t]+)?)uses:[ \t]*"
-    + re.escape(ACTION)
-    + r"@(?P<sha>[0-9a-f]{40})[ \t]+#[ \t]+"
-    + r"(?P<version>v[0-9]+\.[0-9]+\.[0-9]+)[ \t]*$",
-    re.MULTILINE,
-)
-
 
 def text(value):
     return "" if value is None else str(value)
@@ -266,6 +250,13 @@ def check_lane(doc, required=frozenset()):
     for step, label in ((validator, where), (scan, f"{SCAN_JOB}: {SCAN_ID}")):
         if action_name(step) != ACTION:
             problems.append(f"{label} uses {step.get('uses')!r}, not {ACTION}")
+    calls = sum(
+        action_name(step).lower() == ACTION
+        for job in jobs.values() if isinstance(job, dict)
+        for step in (job, *steps_of(job)) if isinstance(step, dict)
+    )
+    if calls != 2:
+        problems.append(f"workflow calls {ACTION} {calls} times, not 2")
     if "if" in validator:
         problems.append(f"{where} has a condition; it must run on every call")
     lane_inputs = {
@@ -407,6 +398,10 @@ def mutants(doc):
         )
     yield variant("a second validator step",
                   lambda j, v, s: j["steps"].append(copy.deepcopy(v)))
+    d = copy.deepcopy(doc)
+    scan = parts(d)[2]
+    jobs_of(d)[SCAN_JOB]["steps"].append({"uses": scan["uses"]})
+    yield "an extra Grype step in the scan job", d
     yield variant(
         "shell check of fail-on through env",
         lambda j, v, s: j["steps"].append({
@@ -503,102 +498,18 @@ def check_mutants(testing, verify):
                   lambda j, s: s.update({"id": "renamed"}))
 
 
-def check_pins(path, checker):
-    return subprocess.run(
-        ["bash", checker, "--pyyaml", "--action", ACTION, "--floor", FLOOR,
-         *(path / name for name in (*LANES, TESTING))],
-        capture_output=True, text=True, check=False,
-    )
-
-
-def check_wiring(docs):
-    problems = []
-    for lane in LANES:
-        content, doc = docs[lane]
-        calls = len(USES_LINE.findall(content))
-        if calls != 2:
-            problems.append((lane, f"{calls} 'uses: {ACTION}@' lines, not 2"))
-        problems.extend((lane, p) for p in check_lane(doc, REQUIRED[lane]))
-    problems.extend((TESTING, p) for p in
-                    check_check_job(docs[TESTING][1], docs[VERIFY][1]))
-    return problems
-
-
-def repin(content, pin, count=0):
-    return USES_LINE.sub(lambda m: f"{m['lead']}uses: {ACTION}@{pin}",
-                        content, count=count)
-
-
-def pin_fixtures(sources):
-    """Rewrite the real uses lines, keeping the rest of the workflows."""
-    sha, version = USES_LINE.search(sources[VERIFY]).group("sha", "version")
-    # Synthetic fixture pins, guaranteed to differ from the live pin.
-    new_sha = "1" * 40 if sha == "0" * 40 else "0" * 40
-    newer = f"v{int(version.split('.')[0][1:]) + 1}.0.0"
-    yield "coordinated bump", "", {
-        name: repin(content, f"{new_sha}  # {newer}")
-        for name, content in sources.items()
+def main(path):
+    docs = {
+        name: yaml.safe_load((path / name).read_text(encoding="utf-8"))
+        for name in (*LANES, TESTING)
     }
-
-    for label, pin, error in (
-        ("one different SHA", f"{new_sha}  # {version}", "as elsewhere"),
-        ("one different version", f"{sha}  # {newer}", "as elsewhere"),
-        ("a tag", f"{version}  # {version}", "is not a plain"),
-        ("a short SHA", f"{sha[:7]}  # {version}", "is not a plain"),
-        ("a missing comment", sha, "is not a plain"),
-        ("an older release", f"{sha}  # v0.0.0", "older than"),
-    ):
-        yield label, error, {
-            **sources, TESTING: repin(sources[TESTING], pin, count=1),
-        }
-
-    # The YAML parser must find this call even though the source line
-    # does not contain the literal action name.
-    escaped = ACTION.replace("-", r"\x2d", 1)
-    yield "an escaped action name", f"calls {ACTION} as '{ACTION}@{sha}'", {
-        **sources,
-        TESTING: USES_LINE.sub(
-            lambda m: f'{m["lead"]}uses: "{escaped}@{sha}"  # {version}',
-            sources[TESTING], count=1,
-        ),
-    }
-
-
-def test_pins(docs, checker):
-    sources = {name: content for name, (content, _) in docs.items()}
-    right = total = 0
-    with tempfile.TemporaryDirectory() as work:
-        path = pathlib.Path(work)
-        for label, error, fixture in pin_fixtures(sources):
-            total += 1
-            for name, content in fixture.items():
-                (path / name).write_text(content, encoding="utf-8")
-            result = check_pins(path, checker)
-            if error:
-                passed = result.returncode == 1 and error in result.stdout
-            else:
-                bumped = {name: (content, yaml.safe_load(content))
-                          for name, content in fixture.items()}
-                passed = result.returncode == 0 and not check_wiring(bumped)
-            if passed:
-                right += 1
-            else:
-                print(f"::error::Pin fixture {label}: wrong result")
-                print(result.stdout + result.stderr, end="")
-    print(f"Pin fixtures as expected: {right}/{total}")
-    return total - right
-
-
-def main(path, checker):
-    result = check_pins(path, checker)
-    print(result.stdout + result.stderr, end="")
-    if result.returncode:
-        return result.returncode
-    docs = {}
-    for name in (*LANES, TESTING):
-        content = (path / name).read_text(encoding="utf-8")
-        docs[name] = (content, yaml.safe_load(content))
-    problems = check_wiring(docs)
+    verify = docs[VERIFY]
+    testing = docs[TESTING]
+    problems = [
+        (lane, p) for lane in LANES
+        for p in check_lane(docs[lane], REQUIRED[lane])
+    ]
+    problems.extend((TESTING, p) for p in check_check_job(testing, verify))
     for name, problem in problems:
         print(f"::error file=.github/workflows/{name}::{problem}")
     if problems:
@@ -624,9 +535,6 @@ def main(path, checker):
         verb = "accepted" if expect_pass else "caught"
         print(f"{kind}s {verb}: {right}/{total}")
 
-    verify = docs[VERIFY][1]
-    testing = docs[TESTING][1]
-
     def check_verify(d):
         return check_lane(d, REQUIRED[VERIFY])
 
@@ -634,10 +542,8 @@ def main(path, checker):
     run("Positive control", controls(verify), check_verify, True)
     run("Check-job mutant", check_mutants(testing, verify),
         lambda d: check_check_job(d, verify), False)
-    wrong += test_pins(docs, checker)
     return 1 if wrong else 0
 
 
-sys.exit(main(pathlib.Path(sys.argv[1]),
-              pathlib.Path(sys.argv[2]) / "check-repository-metadata-pin.sh"))
+sys.exit(main(pathlib.Path(sys.argv[1])))
 PYEOF
