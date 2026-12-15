@@ -68,7 +68,7 @@ Verify:   rust-metadata -> { check-release | build }
           build -> { tests | audit | sbom -> grype | cbom }
 
 Release:  tag-validate -> rust-metadata -> build
-            -> { audit | sbom -> grype } -> tests
+            -> { tests | audit | sbom -> grype }
             -> crate-verify -> attach-artefacts -> publish -> promote-release
 
 Merge:    resolve-commit -> check-release -> rust-metadata -> build

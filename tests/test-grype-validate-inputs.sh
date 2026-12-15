@@ -42,6 +42,11 @@
 # fail, so a check that silently passes everything fails here too. It
 # also expects positive controls to pass.
 #
+# The release lane's test job runs after build, alongside the audits;
+# verification, attachment, publication and promotion retain their
+# independent release gates. The same mutation/control harness checks
+# this scheduling contract against the parsed workflow YAML.
+#
 # Usage: bash tests/test-grype-validate-inputs.sh [<workflows-dir>]
 #
 # Needs python3 with PyYAML importable under -I, which excludes the
@@ -79,6 +84,7 @@ ACTION = "lfreleng-actions/grype-scan-action"
 
 LANES = ("build-test.yaml", "build-test-release.yaml", "merge.yaml")
 VERIFY = LANES[0]
+RELEASE = LANES[1]
 TESTING = "testing.yaml"
 VALIDATE_JOB = "gerrit-validate"
 VALIDATOR = "Validate Grype inputs"
@@ -86,6 +92,75 @@ SCAN_JOB = "grype"
 SCAN_ID = "grype-audit"
 CHECK_JOB = "grype-validate-check"
 GATE_WHEN = ("always", "dependencies-changed")
+RELEASE_TEST_NEEDS = ("tag-validate", "rust-metadata", "build")
+RELEASE_TEST_IF = (
+    "${{ !cancelled() && inputs.tests_enabled"
+    " && needs.build.result == 'success' }}"
+)
+OLD_RELEASE_TEST_IF = (
+    "${{ !cancelled() && inputs.tests_enabled"
+    " && needs.build.result == 'success'"
+    " && (needs.audit.result == 'success'"
+    " || (needs.audit.result == 'skipped' && !inputs.audit_enabled))"
+    " && (needs.sbom.result == 'success'"
+    " || (needs.sbom.result == 'skipped' && !inputs.sbom_enabled))"
+    " && (needs.grype.result == 'success'"
+    " || (needs.grype.result == 'skipped'"
+    " && (!inputs.grype_enabled || !inputs.sbom_enabled))) }}"
+)
+RELEASE_GATES = {
+    "crate-verify": (
+        ("tag-validate", "rust-metadata", "build", "audit", "sbom",
+         "grype", "tests"),
+        "${{ !cancelled()"
+        " && needs.build.result == 'success'"
+        " && (needs.tests.result == 'success'"
+        " || (needs.tests.result == 'skipped' && !inputs.tests_enabled))"
+        " && (needs.audit.result == 'success'"
+        " || (needs.audit.result == 'skipped' && !inputs.audit_enabled))"
+        " && (needs.sbom.result == 'success'"
+        " || (needs.sbom.result == 'skipped' && !inputs.sbom_enabled))"
+        " && (needs.grype.result == 'success'"
+        " || (needs.grype.result == 'skipped'"
+        " && (!inputs.grype_enabled || !inputs.sbom_enabled)))"
+        " && needs.rust-metadata.result == 'success'"
+        " && needs.rust-metadata.outputs.publishable_count != '0' }}",
+    ),
+    "attach-artefacts": (
+        ("tag-validate", "rust-metadata", "build", "audit", "sbom",
+         "grype", "tests", "crate-verify"),
+        "${{ !cancelled()"
+        " && needs.build.result == 'success'"
+        " && (needs.tests.result == 'success'"
+        " || (needs.tests.result == 'skipped' && !inputs.tests_enabled))"
+        " && (needs.audit.result == 'success'"
+        " || (needs.audit.result == 'skipped' && !inputs.audit_enabled))"
+        " && (needs.sbom.result == 'success'"
+        " || (needs.sbom.result == 'skipped' && !inputs.sbom_enabled))"
+        " && (needs.grype.result == 'success'"
+        " || (needs.grype.result == 'skipped'"
+        " && (!inputs.grype_enabled || !inputs.sbom_enabled)))"
+        " && (needs.crate-verify.result == 'success'"
+        " || (needs.crate-verify.result == 'skipped'"
+        " && needs.rust-metadata.outputs.publishable_count == '0')) }}",
+    ),
+    "publish": (
+        ("tag-validate", "rust-metadata", "crate-verify",
+         "attach-artefacts"),
+        "${{ !cancelled() && inputs.publish_enabled && !inputs.dry_run"
+        " && needs.crate-verify.result == 'success'"
+        " && needs.attach-artefacts.result == 'success' }}",
+    ),
+    "promote-release": (
+        ("tag-validate", "rust-metadata", "attach-artefacts", "publish"),
+        "${{ !cancelled() && !inputs.dry_run"
+        " && needs.attach-artefacts.result == 'success'"
+        " && (needs.publish.result == 'success'"
+        " || (needs.publish.result == 'skipped'"
+        " && (!inputs.publish_enabled"
+        " || needs.rust-metadata.outputs.publishable_count == '0'))) }}",
+    ),
+}
 
 # What validate-only needs neither of and rejects.
 TARGETS = ("sbom", "target")
@@ -345,6 +420,226 @@ def check_check_job(testing, verify):
     return problems
 
 
+def normalized_condition(job):
+    """Return a job's condition with formatting whitespace removed."""
+    return re.sub(r"\s+", "", text((job or {}).get("if")))
+
+
+def release_expression(terms):
+    """Build a folded GitHub Actions expression from its terms."""
+    return "${{ " + " && ".join(terms) + " }}"
+
+
+def check_release_test_scheduling(doc):
+    """Check release test scheduling and every downstream release gate."""
+    jobs = jobs_of(doc)
+    problems = []
+    tests = jobs.get("tests")
+    if not isinstance(tests, dict):
+        return ["no tests job"]
+    if needs_of(tests) != list(RELEASE_TEST_NEEDS):
+        problems.append(
+            "tests needs "
+            f"{needs_of(tests)!r}, not {list(RELEASE_TEST_NEEDS)!r}"
+        )
+    if normalized_condition(tests) != re.sub(r"\s+", "", RELEASE_TEST_IF):
+        problems.append("tests condition differs from the release schedule")
+
+    for job_id, (expected_needs, expected_if) in RELEASE_GATES.items():
+        job = jobs.get(job_id)
+        if not isinstance(job, dict):
+            problems.append(f"no {job_id} job")
+            continue
+        actual_needs = needs_of(job)
+        if (len(actual_needs) != len(expected_needs)
+                or set(actual_needs) != set(expected_needs)):
+            problems.append(
+                f"{job_id} needs {actual_needs!r}, not the protected set"
+                f" {list(expected_needs)!r}"
+            )
+        if normalized_condition(job) != re.sub(r"\s+", "", expected_if):
+            problems.append(f"{job_id} condition differs from its release gate")
+    return problems
+
+
+def release_mutants(doc):
+    """Yield release workflow mutations that the scheduling check rejects."""
+    def variant(label, change):
+        d = copy.deepcopy(doc)
+        change(jobs_of(d))
+        return label, d
+
+    yield variant(
+        "old test dependencies with the new condition",
+        lambda jobs: jobs["tests"].update({
+            "needs": [*RELEASE_TEST_NEEDS, "audit", "sbom", "grype"],
+        }),
+    )
+    yield variant(
+        "old test condition with the new dependencies",
+        lambda jobs: jobs["tests"].update({"if": OLD_RELEASE_TEST_IF}),
+    )
+    for dependency in ("audit", "sbom", "grype",
+                       "crate-verify", "attach-artefacts"):
+        yield variant(
+            f"tests additionally needs {dependency}",
+            lambda jobs, need=dependency: jobs["tests"]["needs"].append(need),
+        )
+    for dependency in RELEASE_TEST_NEEDS:
+        yield variant(
+            f"tests drops {dependency}",
+            lambda jobs, need=dependency: jobs["tests"]["needs"].remove(need),
+        )
+
+    terms = ("!cancelled()", "inputs.tests_enabled",
+             "needs.build.result == 'success'")
+    for removed in terms:
+        yield variant(
+            f"tests condition drops {removed}",
+            lambda jobs, term=removed: jobs["tests"].update({
+                "if": release_expression(item for item in terms if item != term),
+            }),
+        )
+
+    for job_id in ("crate-verify", "attach-artefacts"):
+        for dependency in ("tests", "audit", "sbom", "grype"):
+            yield variant(
+                f"{job_id} drops {dependency} dependency",
+                lambda jobs, job=job_id, need=dependency:
+                    jobs[job]["needs"].remove(need),
+            )
+
+    gate_expressions = {
+        "tests": (
+            "(needs.tests.result == 'success'"
+            " || (needs.tests.result == 'skipped' && !inputs.tests_enabled))"
+        ),
+        "audit": (
+            "(needs.audit.result == 'success'"
+            " || (needs.audit.result == 'skipped' && !inputs.audit_enabled))"
+        ),
+        "sbom": (
+            "(needs.sbom.result == 'success'"
+            " || (needs.sbom.result == 'skipped' && !inputs.sbom_enabled))"
+        ),
+        "grype": (
+            "(needs.grype.result == 'success'"
+            " || (needs.grype.result == 'skipped'"
+            " && (!inputs.grype_enabled || !inputs.sbom_enabled)))"
+        ),
+    }
+
+    for job_id in ("crate-verify", "attach-artefacts"):
+        for gate in ("tests", "audit", "sbom", "grype"):
+            expression = re.sub(r"\s+", "", gate_expressions[gate])
+            yield variant(
+                f"{job_id} weakens the {gate} gate",
+                lambda jobs, job=job_id, original=expression:
+                    jobs[job].update({
+                        "if": re.sub(r"\s+", "", RELEASE_GATES[job][1])
+                        .replace(original, "true", 1),
+                    }),
+            )
+        grype = re.sub(r"\s+", "", gate_expressions["grype"])
+        yield variant(
+            f"{job_id} accepts an unexplained Grype skip",
+            lambda jobs, job=job_id, original=grype:
+                jobs[job].update({
+                    "if": re.sub(r"\s+", "", RELEASE_GATES[job][1])
+                    .replace(
+                        original,
+                        "(needs.grype.result=='success'||"
+                        "needs.grype.result=='skipped')",
+                        1,
+                    ),
+                }),
+        )
+        yield variant(
+            f"{job_id} appends || true to its gate",
+            lambda jobs, job=job_id:
+                jobs[job].update({
+                    "if": re.sub(r"\s+", "", RELEASE_GATES[job][1])
+                    .replace("}}", "|| true }}"),
+                }),
+        )
+
+    attach_if = re.sub(
+        r"\s+", "", RELEASE_GATES["attach-artefacts"][1]
+    )
+    crate_skip = (
+        "(needs.crate-verify.result=='success'||"
+        "(needs.crate-verify.result=='skipped'&&"
+        "needs.rust-metadata.outputs.publishable_count=='0'))"
+    )
+    yield variant(
+        "attachment accepts an unexplained verification skip",
+        lambda jobs: jobs["attach-artefacts"].update({
+            "if": attach_if.replace(
+                crate_skip,
+                "(needs.crate-verify.result=='success'||"
+                "needs.crate-verify.result=='skipped')",
+                1,
+            ),
+        }),
+    )
+
+    for dependency in ("crate-verify", "attach-artefacts"):
+        yield variant(
+            f"publish drops {dependency} dependency",
+            lambda jobs, need=dependency: jobs["publish"]["needs"].remove(need),
+        )
+        gate = (
+            f"&& needs.{dependency}.result == 'success'"
+        )
+        publish_if = re.sub(r"\s+", "", RELEASE_GATES["publish"][1])
+        yield variant(
+            f"publish drops the {dependency} success gate",
+            lambda jobs, term=re.sub(r"\s+", "", gate):
+                jobs["publish"].update({
+                    "if": publish_if.replace(term, "", 1),
+                }),
+        )
+
+    promote_if = re.sub(r"\s+", "", RELEASE_GATES["promote-release"][1])
+    yield variant(
+        "promotion bypasses publish success",
+        lambda jobs: jobs["promote-release"].update({
+            "if": promote_if.replace(
+                "(needs.publish.result=='success'||"
+                "(needs.publish.result=='skipped'&&"
+                "(!inputs.publish_enabled||"
+                "needs.rust-metadata.outputs.publishable_count=='0')))",
+                "true",
+                1,
+            ),
+        }),
+    )
+    for job_id in ("tests", "crate-verify", "attach-artefacts",
+                   "publish", "promote-release"):
+        expected_if = (RELEASE_TEST_IF if job_id == "tests"
+                       else RELEASE_GATES[job_id][1])
+        yield variant(
+            f"{job_id} appends || true",
+            lambda jobs, job=job_id, condition=expected_if:
+                jobs[job].update({
+                    "if": re.sub(r"\s+", "", condition)
+                    .replace("}}", "|| true }}"),
+                }),
+        )
+
+
+def release_controls(doc):
+    """Yield valid release scheduling forms the check must accept."""
+    yield "intended release schedule", copy.deepcopy(doc)
+    d = copy.deepcopy(doc)
+    jobs_of(d)["tests"]["if"] = (
+        "${{ !cancelled()\n"
+        "    && inputs.tests_enabled\n"
+        "    && needs.build.result == 'success' }}"
+    )
+    yield "equivalent folded tests condition", d
+
+
 def mutants(doc):
     """Yield (label, mutated lane) for each drift check_lane must catch."""
 
@@ -504,11 +799,15 @@ def main(path):
         for name in (*LANES, TESTING)
     }
     verify = docs[VERIFY]
+    release = docs[RELEASE]
     testing = docs[TESTING]
     problems = [
         (lane, p) for lane in LANES
         for p in check_lane(docs[lane], REQUIRED[lane])
     ]
+    problems.extend(
+        (RELEASE, p) for p in check_release_test_scheduling(release)
+    )
     problems.extend((TESTING, p) for p in check_check_job(testing, verify))
     for name, problem in problems:
         print(f"::error file=.github/workflows/{name}::{problem}")
@@ -516,6 +815,7 @@ def main(path):
         return 1
     for lane in LANES:
         print(f"✅ {lane}: the validator mirrors the scan")
+    print(f"✅ {RELEASE}: tests and downstream release gates are wired")
     print(f"✅ {TESTING}: {CHECK_JOB} runs the validator on a bad value")
 
     wrong = 0
@@ -542,6 +842,10 @@ def main(path):
     run("Positive control", controls(verify), check_verify, True)
     run("Check-job mutant", check_mutants(testing, verify),
         lambda d: check_check_job(d, verify), False)
+    run("Release mutant", release_mutants(release),
+        check_release_test_scheduling, False)
+    run("Release positive control", release_controls(release),
+        check_release_test_scheduling, True)
     return 1 if wrong else 0
 
 

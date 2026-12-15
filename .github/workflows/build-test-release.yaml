@@ -5,11 +5,12 @@
 # Reusable Rust build/test/release pipeline: the release lane (Model A).
 #
 # Runs on a release tag push. The repository-metadata job runs in
-# parallel as an informational step. On a release the audits gate the
-# test matrix, and nothing reaches publication past a failing gate
-# (-> denotes sequence):
+# parallel as an informational step. On a release the tests run
+# alongside audits after build; verification and attachment enforce
+# independent release gates, and nothing reaches publication past a
+# failing gate (-> denotes sequence):
 #   tag-validate -> rust-metadata -> build
-#     -> { audit | sbom -> grype } -> tests
+#     -> { tests | audit | sbom -> grype }
 #     -> crate-verify -> attach-artefacts -> publish -> promote-release
 #
 # crate-verify dry-runs the publish: it checks the tag against every
@@ -1312,21 +1313,11 @@ jobs:
       - tag-validate
       - rust-metadata
       - build
-      - audit
-      - sbom
-      - grype
-    # Audits gate the test matrix on a release. A disabled audit counts
-    # as passed; a skipped one that was enabled does not.
+    # Tests consume source and the resolved lockfile, not audit results.
+    # Verification and attachment check test and audit results separately.
     if: >-
       ${{ !cancelled() && inputs.tests_enabled
-      && needs.build.result == 'success'
-      && (needs.audit.result == 'success'
-        || (needs.audit.result == 'skipped' && !inputs.audit_enabled))
-      && (needs.sbom.result == 'success'
-        || (needs.sbom.result == 'skipped' && !inputs.sbom_enabled))
-      && (needs.grype.result == 'success'
-        || (needs.grype.result == 'skipped'
-          && (!inputs.grype_enabled || !inputs.sbom_enabled))) }}
+      && needs.build.result == 'success' }}
     strategy:
       fail-fast: true
       matrix:
