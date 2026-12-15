@@ -378,14 +378,17 @@ repository-metadata -> grype
 
 ```text
 tag-validate -> rust-metadata -> build
-  -> { audit | sbom -> grype } -> tests
+  -> { tests | audit | sbom -> grype }
   -> crate-verify -> attach-artefacts -> publish (opt-in)
   -> promote-release
 ```
 
-- As in Python, audits gate the test matrix on a release, and nothing
-  reaches promotion past a failing gate. A gate the caller switched
-  off counts as passed; one that was on and skipped does not.
+- After a successful build, tests run alongside audit and the
+  SBOM/Grype chain. Verification and attachment check their results
+  independently, so running tests earlier does not bypass a release
+  gate. A gate the caller switched off counts as passed; one that
+  was on and skipped does not. This favours earlier feedback over
+  avoiding test work on a release whose audit fails.
 - `tag-validate` requires a signed SemVer tag that is not a
   pre-release, and fails when the tag already has a published release,
   which immutable releases could no longer change. It resolves the

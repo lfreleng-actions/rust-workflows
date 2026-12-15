@@ -11,10 +11,10 @@
 #
 # This is Model A: the TAG-DRIVEN release model. Push a signed tag named
 # v<crate version> on the commit that sets that version. The reusable
-# workflow validates the tag, builds, audits, tests, verifies the crates,
-# attaches them (with binaries, SBOMs, SHA256SUMS, attestations and
-# Sigstore bundles) to a draft GitHub release, publishes to crates.io when
-# publish_enabled is true, and then promotes the release.
+# workflow validates the tag, builds, then tests and audits in parallel.
+# It verifies the crates and attaches them (with binaries, SBOMs,
+# SHA256SUMS, attestations and Sigstore bundles) to a draft GitHub release,
+# publishes to crates.io when publish_enabled is true, then promotes it.
 #
 # Make this the ONLY workflow in the project that acts on tag pushes:
 # remove the release.yaml that actions-template ships. Two workflows
